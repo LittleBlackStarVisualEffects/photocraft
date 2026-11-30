@@ -410,6 +410,20 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
     if files.is_empty() {
         return Err(EngineError::Other(format!("no images in `{path}`")));
     }
+    let names: Vec<String> = files.iter().map(|f| f.to_string_lossy().into_owned()).collect();
+    decode_frames(&names, &mut |name| std::fs::read(name).map_err(|e| e.to_string()), fmt, opts)
+}
+
+/// Reads one footage file's bytes, by the name it was listed under.
+type ReadFootage<'a> = dyn FnMut(&str) -> std::result::Result<Vec<u8>, String> + 'a;
+
+/// Decode `files`, in order, into footage frames in the document's format: one frame per still,
+/// every frame of an animated GIF or WebP and every page of a multi-page TIFF. Each file is read
+/// through `read` only when its turn comes, so no more than one file's bytes are held at once.
+fn decode_frames(files: &[String], read: &mut ReadFootage<'_>, fmt: photocraft_color::PixelFormat, opts: &photocraft_io::ImportOptions) -> Result<Footage> {
+    if files.is_empty() {
+        return Err(EngineError::Other("no footage files".into()));
+    }
     let mut frames: Vec<Surface> = Vec::with_capacity(files.len());
     let mut delays = Vec::new();
     // Each frame stores whole tiles however little it draws, so count the tiles kept so far.
@@ -428,9 +442,10 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
         frames.push(surface);
         Ok(())
     };
-    for f in &files {
-        let bytes = std::fs::read(f).map_err(|e| EngineError::Other(format!("read `{}`: {e}", f.display())))?;
-        let name = f.to_string_lossy();
+    for name in files {
+        let f = std::path::Path::new(name);
+        let bytes = read(name).map_err(|e| EngineError::Other(format!("read `{}`: {e}", f.display())))?;
+        let name = name.as_str();
         // A GIF (a still one is its only frame) or an animated WebP brings every frame.
         let animation = match photocraft_codecs::detect(&bytes) {
             Some(photocraft_codecs::Format::Gif) => Some(photocraft_io::import_gif_frames as ImportFrames),
@@ -439,7 +454,7 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
         };
         if let Some(import) = animation {
             let mut over = None;
-            let done = import(&name, &bytes, &mut |doc, delay_ms| {
+            let done = import(name, &bytes, &mut |doc, delay_ms| {
                 if let Err(msg) = keep(&mut frames, crate::file_cmds::flattened(&doc, fmt)) {
                     over = Some(msg);
                     return Err(photocraft_io::IoError::Cancelled);
@@ -470,8 +485,8 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
                 for page in pages {
                     // Same admission policy, caller limit and import settings as any other TIFF
                     // page import: a multi-page TIFF is not a way around the memory budget.
-                    let doc = photocraft_io::import_tiff_page_with_options(&name, &bytes, Some(page), opts, &photocraft_raster::Interrupt::NONE)
-                        .map_err(|e| tiff_page_error(f, &name, page, e))?
+                    let doc = photocraft_io::import_tiff_page_with_options(name, &bytes, Some(page), opts, &photocraft_raster::Interrupt::NONE)
+                        .map_err(|e| tiff_page_error(f, name, page, e))?
                         .document;
                     // The page is flattened before admission of the next one, so the retained
                     // frames of every page count against the footage limit, as GIF and WebP
@@ -481,7 +496,7 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
                 continue;
             }
         }
-        let mut doc = crate::file_cmds::import_with_options(&name, &bytes, opts)?;
+        let mut doc = crate::file_cmds::import_with_options(name, &bytes, opts)?;
         // A Targa's alpha opens as a channel (as in Photoshop); a frame's alpha is transparency.
         if f.extension().is_some_and(|e| e.eq_ignore_ascii_case("tga")) {
             photocraft_io::tga_alpha_channel_to_transparency(&mut doc);
@@ -495,13 +510,71 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
 }
 
 fn new_from_file(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = p
-        .get("path")
-        .and_then(Value::as_str)
-        .ok_or_else(|| EngineError::BadParams { cmd: "layer.videoLayers.newVideoLayerFromFile".into(), msg: "need `path`".into() })?
-        .to_string();
+    const CMD: &str = "layer.videoLayers.newVideoLayerFromFile";
+    // Checked before any file is read: a bad rate should not cost a whole sequence's decode.
+    crate::timeline_cmds::fps_param(CMD, p)?;
+    let (path, footage) = footage_from_params(s, CMD, p)?;
+    insert_video_layer(s, path, footage, p)
+}
+
+/// The footage a command's params name, and the source path the layer records: `path` (a file,
+/// or a folder whose images are the frames in name order) read from the filesystem, or `files`
+/// (the frames in order). `files` is read through the session's footage reader when one is
+/// installed ([`Session::set_footage_reader`], the automation read capability); without one it
+/// is read from the filesystem, which a session with an authorization gate refuses: there the
+/// gate lets `files` through only because this reader, not the filesystem, serves it.
+fn footage_from_params(s: &mut Session, cmd: &str, p: &Value) -> Result<(String, Footage)> {
+    let bad = |msg: &str| EngineError::BadParams { cmd: cmd.into(), msg: msg.into() };
     let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
-    let Footage { frames, fps: footage_fps } = load_frames(&path, fmt, &footage_import_options(s))?;
+    let opts = footage_import_options(s);
+    match (p.get("path"), p.get("files")) {
+        (Some(_), Some(_)) => Err(bad("give `path` or `files`, not both")),
+        (Some(path), None) => {
+            let path = path.as_str().ok_or_else(|| bad("`path` must be a string"))?.to_string();
+            let footage = load_frames(&path, fmt, &opts)?;
+            Ok((path, footage))
+        }
+        (None, Some(files)) => {
+            let files = files
+                .as_array()
+                .ok_or_else(|| bad("`files` must be an array of paths"))?
+                .iter()
+                .map(|f| f.as_str().map(str::to_string))
+                .collect::<Option<Vec<String>>>()
+                .ok_or_else(|| bad("`files` must be an array of paths"))?;
+            if files.is_empty() {
+                return Err(bad("`files` is empty"));
+            }
+            let footage = match s.footage_read.as_mut() {
+                Some(read) => decode_frames(&files, &mut |name| read(name).map(|(_, bytes)| bytes), fmt, &opts)?,
+                None if crate::jobs::authorization_installed() => {
+                    return Err(bad(
+                        "`files` is read through the automation read capability; use the `app.newVideoLayer` / `app.replaceFootage` control methods",
+                    ));
+                }
+                None => decode_frames(&files, &mut |name| std::fs::read(name).map_err(|e| e.to_string()), fmt, &opts)?,
+            };
+            Ok((footage_source(&files), footage))
+        }
+        (None, None) => Err(bad("need `path` or `files`")),
+    }
+}
+
+/// The footage path a video layer records for `files`: the file itself, or the folder of a
+/// sequence. Reload Frame reads that folder back, every image in it, as for footage loaded from
+/// a folder; the native format stores one path, so a list of files can't be recorded as such.
+fn footage_source(files: &[String]) -> String {
+    match files {
+        [one] => one.clone(),
+        [first, ..] => std::path::Path::new(first).parent().map_or_else(|| first.clone(), |dir| dir.to_string_lossy().into_owned()),
+        [] => String::new(),
+    }
+}
+
+/// Add a video layer holding `footage` above the active layer, creating or growing the timeline.
+fn insert_video_layer(s: &mut Session, path: String, footage: Footage, p: &Value) -> Result<Value> {
+    let Footage { frames, fps: footage_fps } = footage;
+    let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
     // An explicit `fps` wins, then the rate the footage implies, then 30.
     let fps = crate::timeline_cmds::fps_param("layer.videoLayers.newVideoLayerFromFile", p)?.or(footage_fps).unwrap_or(30.0);
     let n = frames.len();
@@ -532,13 +605,12 @@ fn new_from_file(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = p
-        .get("path")
-        .and_then(Value::as_str)
-        .ok_or_else(|| EngineError::BadParams { cmd: "layer.videoLayers.replaceFootage".into(), msg: "need `path`".into() })?
-        .to_string();
-    let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
-    let frames = load_frames(&path, fmt, &footage_import_options(s))?.frames;
+    let (path, footage) = footage_from_params(s, "layer.videoLayers.replaceFootage", p)?;
+    set_footage(s, path, footage.frames)
+}
+
+/// Make `frames` the active video layer's footage, from `path`.
+fn set_footage(s: &mut Session, path: String, frames: Vec<Surface>) -> Result<Value> {
     edit_video(s, "Replace Footage", move |v, _| {
         v.original_frames = Some(frames.clone());
         v.frames = frames;

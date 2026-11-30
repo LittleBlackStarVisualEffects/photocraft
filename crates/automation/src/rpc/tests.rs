@@ -1184,3 +1184,30 @@ fn doc_place_forwards_high_memory_approval() {
     drop(t);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// The gate lets the `files` form of the footage commands through for the desktop's footage
+/// reader. The workspace server installs none, so the engine refuses it rather than read the
+/// listed files from the filesystem.
+#[test]
+fn footage_files_are_never_read_ambiently_in_the_workspace_server() {
+    let base = std::env::temp_dir().join(format!("pc-footage-files-{}", std::process::id()));
+    let root = base.join("workspace");
+    let outside = base.join("outside");
+    for dir in [&root, &outside] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let img = photocraft_codecs::Image::from_u8(8, 6, photocraft_codecs::ChannelLayout::Rgb, vec![42; 8 * 6 * 3]).unwrap();
+    let png = photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &Default::default()).unwrap();
+    std::fs::write(outside.join("f1.png"), &png).unwrap();
+    let absolute = outside.join("f1.png").to_string_lossy().into_owned();
+
+    let mut h = Headless::with_workspace(crate::AuthorizedWorkspace::new(Some(&root), Some(&root)).unwrap());
+    h.handle("doc.new", json!({"width": 8, "height": 6})).unwrap();
+    for (params, reason) in [(json!({"files": [absolute]}), "automation read capability"), (json!({"path": absolute}), "ambient filesystem paths")] {
+        let refused = h.handle("engine.execute", json!({"command": "layer.videoLayers.newVideoLayerFromFile", "params": params})).unwrap_err().to_string();
+        assert!(refused.contains(reason), "{params}: {refused}");
+    }
+    let inspected = h.handle("doc.inspect", json!({})).unwrap();
+    assert_eq!(inspected["layers"].as_array().map(Vec::len), Some(1), "no video layer was added");
+    let _ = std::fs::remove_dir_all(&base);
+}

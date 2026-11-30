@@ -969,3 +969,91 @@ fn render_video_names_frames_after_the_leaf_of_the_document_name() {
         assert!(!stem.contains(['/', '\\']) && !stem.is_empty() && stem.chars().any(|c| c != '.'), "{hostile:?} -> {stem:?}");
     }
 }
+
+/// A capability-scoped reader standing in for the automation read root: it records each read
+/// and serves only files below `root`.
+fn reader(root: &str, reads: &std::sync::Arc<std::sync::Mutex<Vec<String>>>) -> crate::FootageReadFn {
+    let (root, reads) = (root.to_string(), reads.clone());
+    Box::new(move |name: &str| {
+        reads.lock().unwrap().push(name.to_string());
+        if !name.starts_with(&root) {
+            return Err(format!("outside the read root: {name}"));
+        }
+        std::fs::read(name).map(|bytes| (name.to_string(), bytes)).map_err(|e| e.to_string())
+    })
+}
+
+/// Automation loads footage through a capability-scoped reader (#72 refuses the ambient-path
+/// form): only the listed files are read, in the listed order, and nothing else in their folder
+/// becomes a frame. The command still runs through dispatch, so it is one undoable step.
+#[test]
+fn video_layer_from_files_reads_only_the_listed_files_through_the_reader() {
+    let dir = tmpdir("files");
+    write_png(&format!("{dir}/b.png"), 16, 12, "#ff0000");
+    write_png(&format!("{dir}/a.png"), 16, 12, "#00ff00");
+    write_png(&format!("{dir}/thumb.png"), 16, 12, "#0000ff");
+    let files = vec![format!("{dir}/b.png"), format!("{dir}/a.png")];
+    let mut s = session();
+    s.authorize = Some(|_, _| Ok(()));
+    let reads = std::sync::Arc::default();
+    assert!(s.set_footage_reader(Some(reader(&dir, &reads))).is_none());
+    let r = s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"files": files, "fps": 25})).unwrap();
+    assert_eq!(*reads.lock().unwrap(), files, "the listed files, in the listed order, and nothing else");
+    assert_eq!(r["frames"], 2);
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    assert_eq!(frames(&s, id), 2);
+    let doc = &s.active().unwrap().doc;
+    assert_eq!(doc.timeline.as_ref().unwrap().fps, 25.0);
+    let source = &doc.layer(id).unwrap().video.as_ref().unwrap().source;
+    assert!(matches!(source, photocraft_doc::VideoSource::File { path } if *path == dir), "a sequence records its folder: {source:?}");
+
+    // Replace Footage acts on the active (new) layer and keeps its id.
+    let r = s.execute("layer.videoLayers.replaceFootage", json!({"files": [format!("{dir}/thumb.png")]})).unwrap();
+    assert_eq!(r["frames"], 1);
+    assert_eq!(frames(&s, id), 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(frames(&s, id), 2, "Replace Footage is one undoable step");
+    assert!(s.set_footage_reader(None).is_some(), "the reader is handed back");
+}
+
+#[test]
+fn video_layer_from_files_refuses_before_changing_the_document() {
+    let dir = tmpdir("refuse");
+    write_png(&format!("{dir}/f1.png"), 16, 12, "#ff0000");
+    let mut s = session();
+    let before = s.active().unwrap().doc.layers.len();
+    let cmd = "layer.videoLayers.newVideoLayerFromFile";
+    // A gated (untrusted) session never reads `files` from the filesystem.
+    s.authorize = Some(|_, _| Ok(()));
+    let err = s.execute(cmd, json!({"files": [format!("{dir}/f1.png")]})).unwrap_err();
+    assert!(err.to_string().contains("automation read capability"), "{err}");
+    let reads = std::sync::Arc::default();
+    s.set_footage_reader(Some(reader(&dir, &reads)));
+    let err = s.execute(cmd, json!({"files": ["/elsewhere/f1.png"]})).unwrap_err();
+    assert!(err.to_string().contains("outside the read root"), "the reader's refusal is reported: {err}");
+    for (params, why) in [
+        (json!({"files": []}), "is empty"),
+        (json!({"files": [1]}), "array of paths"),
+        (json!({"files": "a.png"}), "array of paths"),
+        (json!({"files": ["a.png"], "path": "a.png"}), "not both"),
+        (json!({}), "need `path` or `files`"),
+        (json!({"files": [format!("{dir}/f1.png")], "fps": -1}), "fps"),
+    ] {
+        let err = s.execute(cmd, params.clone()).unwrap_err();
+        assert!(err.to_string().contains(why), "{params}: {err}");
+    }
+    assert_eq!(*reads.lock().unwrap(), vec!["/elsewhere/f1.png".to_string()], "a bad request reads nothing");
+    assert_eq!(s.active().unwrap().doc.layers.len(), before, "no layer was added");
+    assert!(s.active().unwrap().doc.timeline.is_none(), "no timeline was created");
+}
+
+/// A local (trusted) session reads `files` from the filesystem, as it reads `path`.
+#[test]
+fn video_layer_from_files_reads_the_filesystem_in_a_trusted_session() {
+    let dir = tmpdir("local");
+    write_png(&format!("{dir}/f1.png"), 16, 12, "#ff0000");
+    write_png(&format!("{dir}/f2.png"), 16, 12, "#00ff00");
+    let mut s = session();
+    let r = s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"files": [format!("{dir}/f2.png"), format!("{dir}/f1.png")]})).unwrap();
+    assert_eq!(r["frames"], 2);
+}

@@ -1558,6 +1558,8 @@ fn app_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReques
             }
             Err(e) => err(e),
         },
+        "app.newVideoLayer" => app_video_footage(app, p, false),
+        "app.replaceFootage" => app_video_footage(app, p, true),
         "app.quit" => {
             app.allow_close = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1586,6 +1588,58 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Outcome {
         }
         Ok(json!({"path": path, "name": name, "warnings": warnings}))
     }))
+}
+
+/// The `app.newVideoLayer` and `app.replaceFootage` control methods: New Video Layer from File
+/// and Replace Footage (the active video layer) with every footage file read through the
+/// automation read capability, as `app.open` reads. The capability is lent to the session as its
+/// footage reader for this one command, which then runs like `engine.execute` runs it (the
+/// authorization gate, journal, history and canvas updates). The commands' `path` form reads an
+/// ambient path and stays refused. `files` lists the frames in order (or `path` names one file);
+/// a folder is not listed, so a sequence can be loaded from a folder holding other files too.
+fn app_video_footage(app: &mut PhotocraftApp, p: &Value, replace: bool) -> Outcome {
+    let id = if replace { "layer.videoLayers.replaceFootage" } else { "layer.videoLayers.newVideoLayerFromFile" };
+    let files = match footage_files(p) {
+        Ok(files) => files,
+        Err(e) => return err(e),
+    };
+    let mut params = json!({"files": files});
+    if !replace && let Some(fps) = p.get("fps") {
+        params["fps"] = fps.clone();
+    }
+    if !crate::menus::modal_allows(app, id) {
+        return err("command is unavailable while a modal dialog is open");
+    }
+    if let Some(authorize) = app.services.automation_command.as_ref()
+        && let Err(error) = authorize(id, &params)
+    {
+        return err(error);
+    }
+    let Some(read) = app.services.automation_read.take() else {
+        return err("automation read authority is not configured");
+    };
+    let previous = app.session.set_footage_reader(Some(read));
+    let outcome = run_waiting(app, true, |app| app.run(id, params));
+    // The capability goes back to `app.open` whatever the command did.
+    app.services.automation_read = app.session.set_footage_reader(previous);
+    outcome
+}
+
+/// The footage files of a video-layer control method: `files` (a non-empty array of paths, in
+/// frame order) or `path` (one file).
+fn footage_files(p: &Value) -> Result<Vec<String>, String> {
+    match (p.get("files"), str_param(p, "path")) {
+        (Some(_), Some(_)) => Err("give `files` or `path`, not both".into()),
+        (Some(Value::Array(items)), None) => {
+            if items.is_empty() {
+                return Err("`files` is empty".into());
+            }
+            items.iter().map(|item| item.as_str().map(str::to_string).ok_or_else(|| "`files` must be an array of path strings".to_string())).collect()
+        }
+        (Some(_), None) => Err("`files` must be an array of path strings".into()),
+        (None, Some(path)) => Ok(vec![path.to_string()]),
+        (None, None) => Err("missing `files` or `path`".into()),
+    }
 }
 
 /// Directory .pcraft (the native on-disk form) loads through a capability-scoped

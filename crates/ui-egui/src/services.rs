@@ -273,7 +273,9 @@ pub(crate) enum SaveKind {
 }
 
 /// Read bytes through the desktop control session's authorized read root.
-pub type AutomationReadFn = Box<dyn FnMut(&str) -> Result<(String, Vec<u8>), String>>;
+/// The engine's reader type: `app.newVideoLayer` / `app.replaceFootage` lend it to the session
+/// as its footage reader for one command.
+pub type AutomationReadFn = photocraft_engine::FootageReadFn;
 
 /// Write bytes through the desktop control session's authorized write root.
 pub type AutomationWriteFn = Box<dyn FnMut(&str, &[u8]) -> Result<(), String>>;

@@ -382,16 +382,8 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
             | "layer.smartObjects.updateSvg"
     );
     if (id.starts_with("layer.smartObjects.") && !in_memory_smart_command)
-        || matches!(
-            id,
-            "pattern.import"
-                | "pattern.export"
-                | "edit.presets.migratePresets"
-                | "measurementLog.export"
-                | "layer.videoLayers.newVideoLayerFromFile"
-                | "layer.videoLayers.replaceFootage"
-                | "layer.videoLayers.reloadFrame"
-        )
+        || matches!(id, "pattern.import" | "pattern.export" | "edit.presets.migratePresets" | "measurementLog.export" | "layer.videoLayers.reloadFrame")
+        || (matches!(id, "layer.videoLayers.newVideoLayerFromFile" | "layer.videoLayers.replaceFootage") && !footage_through_reader(params))
         || command_uses_ambient_path(id, params)
         || profile_command_may_read_ambient(id, params)
         || preferences_may_grant_ambient_paths(id, params)
@@ -423,6 +415,14 @@ pub fn authorize_engine_step(id: &str, params: &Value) -> photocraft_engine::Res
 /// [`authorize_desktop_engine_command`] as a [`photocraft_engine::Session::authorize`] hook.
 pub fn authorize_desktop_engine_step(id: &str, params: &Value) -> photocraft_engine::Result<()> {
     authorize_desktop_engine_command(id, params).map_err(|e| photocraft_engine::EngineError::Other(e.to_string()))
+}
+
+/// New Video Layer from File and Replace Footage read `path` from the filesystem, so only their
+/// `files` form passes: the engine reads `files` through the footage reader the control channel
+/// installs for the request (the automation read capability), and refuses them when a gate is
+/// installed and no reader is (`photocraft_engine::Session::set_footage_reader`).
+fn footage_through_reader(params: &Value) -> bool {
+    params.get("path").is_none() && params.get("files").is_some_and(Value::is_array)
 }
 
 fn params_contain_ambient_path(id: &str, params: &Value) -> bool {

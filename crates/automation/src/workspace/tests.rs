@@ -1135,3 +1135,18 @@ fn csh_import_with_inline_data_ignores_an_unreadable_path() {
     assert_eq!(result["names"], serde_json::json!(["Inline"]), "{result}");
     assert_eq!(result["group"], "Inline Set", "{result}");
 }
+
+/// New Video Layer from File and Replace Footage read `path` from the filesystem: only their
+/// `files` form passes, which the engine serves through the footage reader the control channel
+/// lends it (and refuses without one, see the engine's video command tests).
+#[test]
+fn footage_commands_pass_only_in_their_reader_form() {
+    use serde_json::json;
+    for id in ["layer.videoLayers.newVideoLayerFromFile", "layer.videoLayers.replaceFootage"] {
+        for params in [json!({}), json!({"path": "/plates"}), json!({"path": "/plates", "files": ["/plates/f1.exr"]}), json!({"files": "/plates/f1.exr"})] {
+            assert!(authorize_desktop_engine_command(id, &params).is_err(), "{id} {params}");
+        }
+        assert!(authorize_desktop_engine_command(id, &json!({"files": ["/plates/f1.exr", "/plates/f2.exr"], "fps": 24})).is_ok(), "{id}");
+    }
+    assert!(authorize_engine_command("layer.videoLayers.reloadFrame", &json!({"files": ["/plates/f1.exr"]})).is_err(), "Reload Frame reads its stored path");
+}

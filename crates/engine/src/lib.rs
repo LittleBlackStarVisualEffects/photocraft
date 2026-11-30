@@ -48,6 +48,11 @@ pub mod snap;
 pub use variables_cmds::{export_data_sets_with, import_data_sets_text};
 pub use video_cmds::render_video_with;
 
+/// A capability-scoped file reader: `path -> (file name, bytes)`. See
+/// [`Session::set_footage_reader`].
+/// `Send` because a [`Session`] is.
+pub type FootageReadFn = Box<dyn FnMut(&str) -> std::result::Result<(String, Vec<u8>), String> + Send>;
+
 use std::sync::Arc;
 
 use photocraft_doc::{Document, LayerId};
@@ -284,6 +289,11 @@ pub struct Session {
     /// the same check a top-level request sees. `None` runs everything, which is what a local
     /// UI and `photocraft-cli run` do.
     pub authorize: Option<fn(&str, &serde_json::Value) -> Result<()>>,
+    /// Reads the `files` of New Video Layer from File and Replace Footage (`name -> (file name,
+    /// bytes)`) while a control request runs: the automation read capability, so a session
+    /// with [`Self::authorize`] installed loads footage without ambient path access. See
+    /// [`Self::set_footage_reader`].
+    footage_read: Option<FootageReadFn>,
     /// A further route for File › Print when neither `lp` nor a CUPS server over IPP is
     /// reachable (the XDG Print portal in a Flatpak); see `print_cmds::Spooler`.
     pub print_spooler: Option<print_cmds::Spooler>,

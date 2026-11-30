@@ -184,8 +184,10 @@ pub fn handle(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest
 mod tests;
 
 pub(super) const METHODS: &[&str] = &[
+    "app.newVideoLayer",
     "app.open",
     "app.quit",
+    "app.replaceFootage",
     "app.save",
     "engine.commands",
     "engine.execute",

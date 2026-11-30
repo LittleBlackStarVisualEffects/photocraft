@@ -75,6 +75,15 @@ impl Session {
         }
     }
 
+    /// Install (or with `None` remove) the reader that serves the `files` of
+    /// `layer.videoLayers.newVideoLayerFromFile` and `layer.videoLayers.replaceFootage`, and
+    /// return the one it replaces. The control channel installs the automation read capability
+    /// for one command and takes it back after, so the commands never read footage from an
+    /// ambient path for an untrusted caller.
+    pub fn set_footage_reader(&mut self, reader: Option<crate::FootageReadFn>) -> Option<crate::FootageReadFn> {
+        std::mem::replace(&mut self.footage_read, reader)
+    }
+
     /// Make `layer` the active document's active layer and nothing else (the selection list and
     /// anchor are left as they are), counted in [`Self::active_layer_changes`].
     pub fn set_active_layer(&mut self, layer: Option<LayerId>) {

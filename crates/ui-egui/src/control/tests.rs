@@ -2421,3 +2421,55 @@ fn shift_right_menu_choose_rejects_bad_choices_and_sets_the_tool() {
     shift_right(&mut app, &ctx, "magicEraser");
     assert!(inspect(&app, &ctx)["brushModeMenu"].is_null());
 }
+
+/// The engine's footage commands take an ambient path and are refused over the control channel
+/// (#72); `app.newVideoLayer` and `app.replaceFootage` read every listed frame through the
+/// automation read capability instead, as `app.open` does.
+#[test]
+fn video_footage_methods_read_frames_through_the_automation_read_capability() {
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+    let png = {
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width": 8, "height": 8, "background": "#ff0000"})).unwrap();
+        photocraft_io::export(&s.active().unwrap().doc, "png", &photocraft_io::ExportOptions::default()).unwrap().bytes
+    };
+    let reads: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = reads.clone();
+    let services = crate::Services {
+        automation_read: Some(Box::new(move |path: &str| {
+            seen.lock().unwrap().push(path.to_string());
+            if path.starts_with("plates/") { Ok((path.to_string(), png.clone())) } else { Err(format!("outside the read root: {path}")) }
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    let ctx = egui::Context::default();
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+
+    let files = json!(["plates/f2.png", "plates/f1.png", "plates/f3.png"]);
+    let r = call(&mut app, &ctx, "app.newVideoLayer", json!({"files": files, "fps": 24}));
+    assert_eq!(r["result"]["frames"], 3, "{r}");
+    assert_eq!(*reads.lock().unwrap(), vec!["plates/f2.png", "plates/f1.png", "plates/f3.png"], "read in the listed order");
+    let layer = r["result"]["layer"].as_u64().unwrap();
+
+    let r = call(&mut app, &ctx, "app.replaceFootage", json!({"path": "plates/f1.png"}));
+    assert_eq!(r["result"]["frames"], 1, "{r}");
+    assert_eq!(app.session.active().unwrap().active_layer.map(|id| id.0), Some(layer), "the same layer keeps its id");
+
+    let r = call(&mut app, &ctx, "app.newVideoLayer", json!({"files": ["/etc/f.png"]}));
+    assert!(r["error"].as_str().unwrap().contains("outside the read root"), "{r}");
+    assert!(app.services.automation_read.is_some(), "the capability is handed back after a refusal too");
+    // An open dialog blocks it, as it blocks `engine.execute`.
+    let opened = call(&mut app, &ctx, "ui.menu.invoke", json!({"id": "image.imageSize"}));
+    assert_eq!(opened["ok"], true, "{opened}");
+    let revision = app.session.active().unwrap().revision;
+    let blocked = call(&mut app, &ctx, "app.newVideoLayer", json!({"files": ["plates/f1.png"]}));
+    assert!(blocked["error"].as_str().unwrap().contains("modal dialog"), "{blocked}");
+    assert_eq!(app.session.active().unwrap().revision, revision, "nothing changed behind the dialog");
+    call(&mut app, &ctx, "ui.dialog.cancel", json!({}));
+    for bad in [json!({}), json!({"files": []}), json!({"files": [1]}), json!({"files": "x.png"}), json!({"files": ["a.png"], "path": "a.png"})] {
+        let r = call(&mut app, &ctx, "app.newVideoLayer", bad.clone());
+        assert!(r["error"].is_string(), "{bad} is refused: {r}");
+    }
+}
