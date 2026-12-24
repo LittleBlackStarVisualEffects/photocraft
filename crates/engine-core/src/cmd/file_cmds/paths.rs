@@ -148,7 +148,7 @@ pub fn layered_extension(ext: &str) -> bool {
 
 /// Whether a file in format `ext` (lower-case) holds the whole of `doc`, so it can be the
 /// document's own file: .pcraft always; PSD and PSB unless they drop a layer kind only .pcraft
-/// keeps (surface mockups, Clarity and dehaze layers); OpenRaster only when it drops nothing (no
+/// keeps (surface mockups, Clarity and dehaze layers, the frames of video layers); OpenRaster only when it drops nothing (no
 /// adjustment layers, styles, masks…, [`photocraft_io::ora_losses`]). A save to a format that
 /// doesn't hold the document is a copy, and File › Save goes through Save As, so an editable
 /// original is never overwritten with less than it had (#3806).
@@ -182,6 +182,10 @@ fn layered_losses(doc: &photocraft_doc::Document) -> Vec<String> {
     let mut out = Vec::new();
     if has_surface_mockups(doc) {
         out.push("editable surface mockups".into());
+    }
+    // A timeline alone is the file's to keep (all but a start number, which the export warns of).
+    if photocraft_doc::video::has_video_layers(doc) {
+        out.push("the frames of video layers and their timeline (each video layer is saved as its current frame)".into());
     }
     let lost = ContentsScan::default().document(doc, NESTED_CONTENTS);
     // Written without their settings until a file shows the block's layout (#22746).

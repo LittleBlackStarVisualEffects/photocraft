@@ -51,6 +51,9 @@ pub struct DocState {
     /// revision the session holds the state in, which also moves with view state.
     pub revision: u64,
     pub saved_revision: u64,
+    /// `(from, to)`: between these revisions only the timeline's playhead moved
+    /// ([`Self::bump_playhead_revision`]), so what was written at one of them is this document.
+    playhead_span: Option<(u64, u64)>,
     /// How much of `revision` came from view-only changes (channel eyes, targeting): pixel caches can ignore those.
     pub view_revision: u64,
     /// Area changed since revision [`DocState::damage_from`] (None = assume everything changed):
@@ -279,6 +282,7 @@ impl DocState {
             source_read_only: false,
             revision: 1,
             saved_revision: 1,
+            playhead_span: None,
             view_revision: 0,
             last_damage: None,
             damage_span: None,
@@ -472,6 +476,25 @@ impl DocState {
         if keep_clean {
             self.saved_revision = self.revision;
         }
+    }
+    /// Move to the next revision for a move of the timeline's playhead, which is where the artist
+    /// looks and not an edit: a saved document stays saved, and a save under way still saves this
+    /// document ([`Self::mark_saved_at`]).
+    pub(crate) fn bump_playhead_revision(&mut self) {
+        let from = match self.playhead_span {
+            Some((from, to)) if to == self.revision => from,
+            _ => self.revision,
+        };
+        self.bump_revision(!self.is_dirty());
+        self.playhead_span = Some((from, self.revision));
+    }
+    /// The document as it was at `revision` is the saved one (a save that started then has
+    /// finished). Where only the playhead has moved since, the document is saved as it is now.
+    pub fn mark_saved_at(&mut self, revision: u64) {
+        self.saved_revision = match self.playhead_span {
+            Some((from, to)) if from <= revision && revision <= to && to == self.revision => self.revision,
+            _ => revision,
+        };
     }
     /// Move to the next revision for a change of the layer selection, which is not an edit:
     /// readers keyed on the revision follow it, a clean document stays clean, and no pixels need

@@ -686,6 +686,11 @@ async fn bridge_doc_save_forwards_maximize_compatibility() {
     assert_eq!(saved, json!({"saved": {"path": "out.psd", "maximizeCompatibility": false}}));
     let saved = json_of(&call(&client, "doc_save", json!({"path": "out.psd"})).await);
     assert_eq!(saved, json!({"saved": {"path": "out.psd"}}));
+    // The app's refusal of a PSD for a document with video layers names `allowFlatten`: the tools pass it on.
+    for tool in ["doc_save", "doc_export"] {
+        let saved = json_of(&call(&client, tool, json!({"path": "still.psd", "allowFlatten": true})).await);
+        assert_eq!(saved, json!({"saved": {"path": "still.psd", "allowFlatten": true}}), "{tool}");
+    }
     client.cancel().await.unwrap();
     app.abort();
 }

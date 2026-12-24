@@ -62,7 +62,7 @@ fn document_with(d: &DocState, detail: bool) -> Value {
         "isolatedLayers": d.isolated_layers.iter().map(|l| l.0).collect::<Vec<_>>(),
         "hasSelection": doc.selection.is_some(),
         "selectionBounds": doc.selection.as_ref().map(|s| { let r = s.content_bounds(); [r.x0, r.y0, r.width() as i32, r.height() as i32] }),
-        "layers": doc.layers.iter().rev().map(|l| layer_sel(l, selected, &instances, Some(&doc.metadata), detail)).collect::<Vec<_>>(),
+        "layers": doc.layers.iter().rev().map(|l| layer_sel(l, selected, &instances, Some(&doc.metadata), doc.timeline.as_ref(), detail)).collect::<Vec<_>>(),
         "history": history,
         "historySelection": {
             "documentId": doc.id.0.to_string(),
@@ -82,7 +82,7 @@ fn document_with(d: &DocState, detail: bool) -> Value {
         "lastAppliedComp": doc.last_applied_comp,
         "measurement": {"scale": doc.measurement.scale.describe(), "ruler": doc.measurement.ruler.map(|r| json!({"start": r.start, "end": r.end, "protractor": r.protractor})), "count": doc.measurement.count_total(), "countGroups": doc.measurement.count_groups.len()},
         "notes": doc.notes.iter().map(|n| json!({"author": n.author, "text": n.text, "position": n.position})).collect::<Vec<_>>(),
-        "timeline": doc.timeline.as_ref().map(|t| json!({"fps": t.fps, "duration": t.duration, "current": t.current})),
+        "timeline": doc.timeline.as_ref().map(|t| json!({"fps": t.fps, "duration": t.duration, "current": t.current, "startNumber": t.start_number})),
         "variables": (!doc.variables.is_empty()).then(|| json!({
             "defs": doc.variables.defs.iter().map(|vd| json!({"name": vd.name, "layer": vd.layer.0})).collect::<Vec<_>>(),
             "dataSets": doc.variables.data_sets.iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
@@ -93,13 +93,13 @@ fn document_with(d: &DocState, detail: bool) -> Value {
 
 /// Layer tree top-to-bottom (display order). Smart object instances are counted within `l`.
 pub fn layer(l: &Layer) -> Value {
-    layer_sel(l, &[], &smart_instances(std::slice::from_ref(l)), None, false)
+    layer_sel(l, &[], &smart_instances(std::slice::from_ref(l)), None, None, false)
 }
 
 /// [`layer`] plus every text run and paragraph run, anti-aliasing and the full serialized
 /// layer-effect settings, for format round-trip checks (`photocraft-cli info --detail`).
 pub fn layer_detail(l: &Layer) -> Value {
-    layer_sel(l, &[], &smart_instances(std::slice::from_ref(l)), None, true)
+    layer_sel(l, &[], &smart_instances(std::slice::from_ref(l)), None, None, true)
 }
 
 /// How many smart objects in `layers`, groups included, share each contents identity.
@@ -122,6 +122,7 @@ fn layer_sel(
     selected: &[photocraft_doc::LayerId],
     instances: &HashMap<SmartContentsId, usize>,
     meta: Option<&photocraft_doc::Metadata>,
+    timeline: Option<&photocraft_doc::Timeline>,
     detail: bool,
 ) -> Value {
     let bounds = l.surface().map(|s| {
@@ -148,7 +149,7 @@ fn layer_sel(
     });
     match &l.content {
         LayerContent::Group(g) => {
-            v["children"] = Value::Array(g.children.iter().rev().map(|c| layer_sel(c, selected, instances, meta, detail)).collect());
+            v["children"] = Value::Array(g.children.iter().rev().map(|c| layer_sel(c, selected, instances, meta, timeline, detail)).collect());
             v["expanded"] = json!(g.expanded);
             if let Some(a) = &g.artboard {
                 v["artboard"] = json!({"rect": [a.rect.x0, a.rect.y0, a.rect.width(), a.rect.height()], "background": a.background.name(), "preset": a.preset});
@@ -230,13 +231,31 @@ fn layer_sel(
             v["effects"]["data"] = serde_json::to_value(&l.effects.items).unwrap_or(Value::Null);
         }
     }
-    // Video layer (Layer › Video Layers): the frame stack behind the displayed content.
+    // Video layer (Layer › Video Layers): the frame stack behind the displayed content, and
+    // where its clip sits on the timeline.
     if let Some(vid) = &l.video {
         let source = match &vid.source {
             photocraft_doc::VideoSource::Blank => Value::String("blank".into()),
             photocraft_doc::VideoSource::File { path } => json!({ "file": path }),
         };
-        v["video"] = json!({"frames": vid.frames.len(), "fps": vid.fps, "showAltered": vid.show_altered, "source": source});
+        // Painted frames as the timeline counts them while there is one, else as the footage does.
+        let altered = crate::video_cmds::altered_frames(l, timeline);
+        let altered: Vec<usize> = match timeline {
+            Some(_) => altered.into_iter().filter_map(|frame| vid.timeline_frame(frame)).collect(),
+            None => altered,
+        };
+        v["video"] = json!({
+            "frames": vid.frames.len(),
+            "fps": vid.fps,
+            "showAltered": vid.show_altered,
+            "source": source,
+            "start": vid.start,
+            "trimIn": vid.trim_in,
+            "trimOut": vid.trim_out,
+            "alteredFrames": altered,
+            // No footage is retimed, so no frame is hidden by a rate of its own.
+            "interpretFps": null,
+        });
     }
     v
 }

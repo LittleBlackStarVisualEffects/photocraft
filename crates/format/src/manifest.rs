@@ -192,6 +192,24 @@ pub struct VideoDataM {
     pub fps: f32,
     #[serde(default)]
     pub show_altered: bool,
+    /// The timeline frame footage frame 0 sits on. Left out at 0, as files written before clips
+    /// could be placed have none.
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub start: i64,
+    /// The first footage frame the clip shows.
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub trim_in: usize,
+    /// The footage frame the clip stops before; absent shows the footage to its end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trim_out: Option<usize>,
+}
+
+fn is_zero_i64(n: &i64) -> bool {
+    *n == 0
+}
+
+fn is_zero_usize(n: &usize) -> bool {
+    *n == 0
 }
 
 /// A generative layer's variations (Edit › Generative Fill), beside the pixels the layer shows.

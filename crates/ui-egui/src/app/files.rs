@@ -833,7 +833,7 @@ impl PhotocraftApp {
                     app.session.saved_to(path.to_string());
                     // The job locked the document, but record the revision that was written.
                     if let Some(st) = app.session.active_mut() {
-                        st.saved_revision = revision;
+                        st.mark_saved_at(revision);
                     }
                     app.remember_stamp(doc, path);
                     // History Options › Automatically Create New Snapshot When Saving (#2966).
@@ -989,14 +989,18 @@ impl PhotocraftApp {
     /// with an alpha channel or transparency, else 24; a DDS texture's: uncompressed without
     /// mipmaps; a JPEG's: the file's own quality, Baseline). Automation saves never prompt.
     pub fn save_automation_with(&mut self, path: Option<String>, choices: FormatChoices) -> Result<Value, String> {
-        self.save_automation_typed(path, choices, None).map_err(|error| error.to_string())
+        self.save_automation_typed(path, choices, None, false).map_err(|error| error.to_string())
     }
 
+    /// `allow_flatten`: write a PSD or PSB of a document with video layers, which keeps only the
+    /// frame each shows now. Without it that save is refused: a pipeline that saves its workfile
+    /// as PSD would lose the footage and every painted frame without a word.
     pub(crate) fn save_automation_typed(
         &mut self,
         path: Option<String>,
         choices: FormatChoices,
         quality_percent: Option<u8>,
+        allow_flatten: bool,
     ) -> photocraft_engine::Result<Value> {
         use photocraft_engine::EngineError;
         use photocraft_engine::error::AutomationErrorCode;
@@ -1010,6 +1014,16 @@ impl PhotocraftApp {
         crate::type_tool::commit_before_reading(self);
         let target = {
             let state = self.session.active().ok_or_else(no_document)?;
+            // The document's own PSD or PSB no longer holds it once it has video layers: say that, and
+            // not that a path is missing.
+            if path.is_none()
+                && !allow_flatten
+                && let Some(own) = state.path.as_deref()
+                && matches!(photocraft_engine::file_cmds::extension(own).as_deref(), Some("psd" | "psb"))
+                && let Some(message) = video_frames_refusal(&state.doc, own)
+            {
+                return Err(EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message });
+            }
             // As File › Save: without `path` only a layered file is written back (#416).
             path.or_else(|| state.path.clone().filter(|p| photocraft_engine::file_cmds::holds_at(&state.doc, p))).ok_or_else(|| {
                 EngineError::Automation {
@@ -1019,6 +1033,12 @@ impl PhotocraftApp {
             })?
         };
         let state = self.session.active().ok_or_else(no_document)?;
+        if !allow_flatten
+            && matches!(photocraft_engine::file_cmds::extension(&target).as_deref(), Some("psd" | "psb"))
+            && let Some(message) = video_frames_refusal(&state.doc, &target)
+        {
+            return Err(EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message });
+        }
         self.check_mockup_export(&state.doc, &target, true)
             .map_err(|message| EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message })?;
         let copy = mockup_export_loses_editability(&state.doc, &target);
@@ -1090,6 +1110,16 @@ impl PhotocraftApp {
         self.import_os_clipboard().ok()?;
         self.session.clipboard.as_ref().filter(|c| !c.bounds.is_empty()).map(|c| PixelSize::new(c.bounds.width(), c.bounds.height()))
     }
+}
+
+/// Why `app.save` won't write `doc` to the PSD or PSB at `path` (it has video layers), and the two
+/// ways on; `None` when the file keeps the document. Clients look for `allowFlatten` in it.
+fn video_frames_refusal(doc: &photocraft_engine::doc::Document, path: &str) -> Option<String> {
+    photocraft_engine::doc::video::has_video_layers(doc).then(|| {
+        format!(
+            "{path}: the document has video layers, and PSD/PSB would keep only the current frame of each, without the timeline. Save as .pcraft to keep every frame, or pass \"allowFlatten\": true to save the current frame"
+        )
+    })
 }
 
 fn mockup_export_loses_editability(doc: &photocraft_engine::doc::Document, path: &str) -> bool {

@@ -1307,6 +1307,33 @@ fn advanced_blending_roundtrips_and_defaults_when_absent() {
     }
 }
 
+/// A clip's place on the timeline, its trims and the timeline's numbering are the edit of a shot: a file that
+/// dropped them would reopen with every plate back on frame 0.
+#[test]
+fn a_placed_and_trimmed_clip_and_the_timeline_numbering_survive_roundtrip() {
+    use photocraft_doc::{Timeline, VideoData};
+    let mut doc = Document::new("Shot", photocraft_geom::Size { width: 8, height: 6 }, ColorMode::Rgb, SampleType::U8);
+    let mut timeline = Timeline::new(12, 24.0);
+    timeline.start_number = 1001;
+    timeline.loop_playback = false;
+    doc.timeline = Some(timeline.clone());
+    let fmt = doc.pixel_format();
+    let clip = |start: i64, trim_in: usize, trim_out: Option<usize>| {
+        let mut video = VideoData::new(vec![photocraft_raster::Surface::new(fmt); 6], 24.0);
+        (video.start, video.trim_in, video.trim_out) = (start, trim_in, trim_out);
+        let mut layer = Layer::raster("Clip", fmt);
+        layer.video = Some(video);
+        layer
+    };
+    doc.layers.push(clip(-2, 1, Some(4)));
+    doc.layers.push(clip(0, 0, None));
+
+    let back = load_from_bytes(&save_to_bytes(&doc, &SaveOptions::default()).unwrap()).unwrap();
+    assert_eq!(back.timeline, Some(timeline));
+    let clips: Vec<_> = back.layers.iter().filter_map(|l| l.video.as_ref()).map(|v| (v.start, v.trim_in, v.trim_out)).collect();
+    assert_eq!(clips, [(-2, 1, Some(4)), (0, 0, None)]);
+}
+
 #[test]
 fn video_layer_frames_survive_roundtrip() {
     use photocraft_doc::{Timeline, VideoData, VideoSource};

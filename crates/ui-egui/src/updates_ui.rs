@@ -51,6 +51,18 @@ impl Default for Runtime {
     }
 }
 
+/// `--no-update-check`: this launch never checks for updates and never offers one, for a PhotoCraft
+/// that a studio or a pipeline installs and updates itself. With no checker, there is no check at
+/// start, Help ▸ Check for Updates is unavailable and `updates.status` says `supported: false`.
+pub fn turn_off(app: &mut PhotocraftApp) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        app.updates_rt.updater = None;
+        app.updates_rt.result_dialog = None;
+    }
+    app.ui.updates_open = false;
+}
+
 /// Help ▸ Check for Updates: starts a check whose outcome the result window shows.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn check(app: &mut PhotocraftApp, _ctx: &egui::Context, _params: Value) -> Result<Value, String> {
@@ -267,6 +279,31 @@ mod tests {
         assert!(app.session.prefs().general.automatically_check_updates);
         assert!(app.updates_rt.updater.is_none(), "a harness must not construct the desktop updater");
         tick(&mut app);
+        assert!(!app.ui.updates_open);
+    }
+
+    /// A launch with update checks turned off starts no check, though the preference is on, and says
+    /// so to automation and in Help.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_launch_with_update_checks_turned_off_checks_nothing_and_says_so() {
+        let (started, checks) = mpsc::channel();
+        let started = Mutex::new(started);
+        let source: craft::update::updater::CheckSource = Arc::new(move || {
+            let _ = started.lock().unwrap().send(());
+            Ok(None)
+        });
+        let mut app = app();
+        let ctx = app.ctx().clone();
+        app.updates_rt.updater = Some(craft::update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION).with_source(source));
+        assert!(app.session.prefs().general.automatically_check_updates);
+        assert_eq!(status(&app, &Value::Null).unwrap()["supported"], true);
+
+        turn_off(&mut app);
+        tick(&mut app);
+        assert!(checks.recv_timeout(Duration::from_millis(100)).is_err(), "no check at start");
+        assert_eq!(status(&app, &Value::Null).unwrap()["supported"], false);
+        assert!(menus::invoke(&mut app, &ctx, "help.checkForUpdates", serde_json::json!({})).is_err());
         assert!(!app.ui.updates_open);
     }
 

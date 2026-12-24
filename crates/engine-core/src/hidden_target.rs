@@ -76,6 +76,11 @@ const GATED: &[&str] = &[
     "layer.setPosition",
 ];
 
+/// Whether `id` is one of the painting and retouching commands the gate covers (not the two that move a layer).
+pub(crate) fn paints(id: &str) -> bool {
+    id.starts_with("paint.") && GATED.contains(&id)
+}
+
 /// Whether the Art History Brush answers a layer's pixels with its 16-bit alert (`ART_HISTORY_BITS16`) in place
 /// of the layer's own alert (#18505). Only the cases measured in the reference application: an RGB, 16-bit document
 /// with more than one layer, and a top-level target that is a pixel layer, hidden with no pixel lock, or shown with

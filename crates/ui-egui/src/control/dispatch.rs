@@ -24,7 +24,7 @@ type Handler = fn(&mut PhotocraftApp, &egui::Context, &ControlRequest) -> Option
 type Write = Box<dyn FnOnce(&mut PhotocraftApp)>;
 
 pub(super) fn dispatch(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest) -> Reply {
-    const HANDLERS: [Handler; 5] = [engine_methods, shell_methods, dialog_methods, input_methods, app_methods];
+    const HANDLERS: [Handler; 6] = [engine_methods, shell_methods, dialog_methods, input_methods, app_methods, super::playback::methods];
     HANDLERS.iter().find_map(|handler| handler(app, ctx, req)).unwrap_or_else(|| {
         control_error(EngineError::Automation {
             code: AutomationErrorCode::UnknownCommand,
@@ -60,6 +60,8 @@ fn engine_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReq
         // Background jobs (#210): running ones with progress, then the last few that ended.
         "jobs.list" => Reply::from_result(app.session.execute("jobs.list", json!({})).map_err(|e| e.to_string())),
         "jobs.cancel" => jobs_cancel(app, &req.params),
+        // The launching integration polls this: it answers whatever is open, and only empties the app's own queue.
+        "host.events" => ok(crate::menus::host_menu::take_events(app)),
         "ui.menu.list" => {
             // Report the same enablement the native menu shows, so a listed item is invokable.
             let rows = crate::menus::model(app, ctx).rows().to_vec();
@@ -280,7 +282,7 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
             if let Some(revealed) = revealed {
                 crate::layer_reveal::file(app, revealed);
             }
-            result
+            result.map(|result| super::playback::with_playing(app, id, result))
         });
     }
     // A control-channel menu click is an automation client, not the person at the desktop:
@@ -1851,6 +1853,7 @@ fn app_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReques
         },
         "app.newVideoLayer" => app_video_footage(app, p, false),
         "app.replaceFootage" => app_video_footage(app, p, true),
+        "app.footageBudget" => ok(photocraft_engine::video_cmds::footage_budget(&app.session.prefs().performance).json()),
         "app.quit" => {
             app.allow_close = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1881,11 +1884,16 @@ fn app_save(app: &mut PhotocraftApp, params: &Value) -> Reply {
         Ok(choices) => choices,
         Err(error) => return err(error),
     };
+    let allow_flatten = match params.get("allowFlatten") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(allow)) => *allow,
+        Some(_) => return invalid_params("app.save: `allowFlatten` must be true or false"),
+    };
     let path = str_param(params, "path").map(str::to_string);
     run_waiting_command(app, wait_param(params), move |app| {
         // Saving bypasses `menus::invoke`: a Type box drag in progress applies its box first.
         crate::type_box_preview::end_drag(app);
-        app.save_automation_typed(path, choices, quality_percent)
+        app.save_automation_typed(path, choices, quality_percent, allow_flatten)
     })
 }
 
@@ -1951,17 +1959,25 @@ fn automation_location(app: &PhotocraftApp, path: &str) -> Option<String> {
 /// automation read capability, as `app.open` reads. The capability is lent to the session as its
 /// footage reader for this one command, which then runs like `engine.execute` runs it (the
 /// authorization gate, journal, history and canvas updates). The commands' `path` form reads an
-/// ambient path and stays refused. `files` lists the frames in order (or `path` names one file);
-/// a folder is not listed, so a sequence can be loaded from a folder holding other files too.
+/// ambient path and stays refused. `paths` (or `files`) lists the frames in order (or `path` names
+/// one file); a folder is not listed, so a sequence can be loaded from a folder holding other files
+/// too. The other keys are the engine command's options.
 fn app_video_footage(app: &mut PhotocraftApp, p: &Value, replace: bool) -> Reply {
-    let id = if replace { "layer.videoLayers.replaceFootage" } else { "layer.videoLayers.newVideoLayerFromFile" };
+    let (method, id) = if replace { ("app.replaceFootage", "layer.videoLayers.replaceFootage") } else { ("app.newVideoLayer", "layer.videoLayers.newVideoLayerFromFile") };
     let files = match footage_files(p) {
         Ok(files) => files,
-        Err(e) => return err(e),
+        Err(e) => return invalid_params(format!("invalid parameters for `{method}`: {e}")),
     };
     let mut params = json!({"files": files});
-    if !replace && let Some(fps) = p.get("fps") {
-        params["fps"] = fps.clone();
+    // The engine command checks each value; a key it doesn't take is left out, as before.
+    for key in if replace { REPLACE_FOOTAGE_OPTIONS } else { NEW_FOOTAGE_OPTIONS } {
+        if let Some(value) = p.get(*key).filter(|value| !value.is_null()) {
+            params[*key] = value.clone();
+        }
+    }
+    // A pipeline loads plates onto a canvas of the same size or a larger one: centred unless it says otherwise.
+    if params.get("center").is_none() {
+        params["center"] = json!(true);
     }
     if !crate::menus::allows(app, &CommandRef::new(id)) {
         return err("command is unavailable while a modal dialog is open");
@@ -1980,13 +1996,13 @@ fn app_video_footage(app: &mut PhotocraftApp, p: &Value, replace: bool) -> Reply
     let lent = Arc::clone(&shared);
     let previous = app.session.set_footage_reader(Some(Box::new(move |name: &str| {
         let mut read = lent.lock().unwrap_or_else(PoisonError::into_inner);
-        read(name).map(|crate::AutomationReadResult { name, bytes, .. }| (name, bytes))
+        read(name).map(|crate::AutomationReadResult { name, bytes, .. }| (name, bytes)).map_err(|error| error.to_string())
     })));
-    let outcome = run_waiting(app, true, |app| {
+    let outcome = run_waiting_command(app, true, |app| {
         // As in `execute_command`: these bypass `menus::invoke` and must never open a dialog.
         crate::type_box_preview::end_drag(app);
         let previous = std::mem::replace(&mut app.programmatic_playback, true);
-        let result = app.run(id, params);
+        let result = app.run_typed(id, params);
         app.programmatic_playback = previous;
         result
     });
@@ -1996,20 +2012,30 @@ fn app_video_footage(app: &mut PhotocraftApp, p: &Value, replace: bool) -> Reply
     outcome
 }
 
-/// The footage files of a video-layer control method: `files` (a non-empty array of paths, in
-/// frame order) or `path` (one file).
+/// The options `app.newVideoLayer` and `app.replaceFootage` hand to their engine commands.
+const NEW_FOOTAGE_OPTIONS: &[&str] = &["fps", "name", "center", "fit", "startFrame", "memoryLimitMB", "colorspace"];
+const REPLACE_FOOTAGE_OPTIONS: &[&str] = &["layer", "keepAltered", "fps", "center", "fit", "memoryLimitMB", "colorspace"];
+
+/// The footage files of a video-layer control method: `paths` (or `files`: a non-empty array of
+/// paths, in frame order) or `path` (one file).
 fn footage_files(p: &Value) -> Result<Vec<String>, String> {
-    match (p.get("files"), str_param(p, "path")) {
-        (Some(_), Some(_)) => Err("give `files` or `path`, not both".into()),
+    let (key, list) = match (p.get("paths"), p.get("files")) {
+        (Some(_), Some(_)) => return Err("give `paths` or `files`, not both".into()),
+        (Some(list), None) => ("paths", Some(list)),
+        (None, list) => ("files", list),
+    };
+    let strings = format!("`{key}` must be an array of path strings");
+    match (list, str_param(p, "path")) {
+        (Some(_), Some(_)) => Err(format!("give `{key}` or `path`, not both")),
         (Some(Value::Array(items)), None) => {
             if items.is_empty() {
-                return Err("`files` is empty".into());
+                return Err(format!("`{key}` is empty"));
             }
-            items.iter().map(|item| item.as_str().map(str::to_string).ok_or_else(|| "`files` must be an array of path strings".to_string())).collect()
+            items.iter().map(|item| item.as_str().map(str::to_string).ok_or_else(|| strings.clone())).collect()
         }
-        (Some(_), None) => Err("`files` must be an array of path strings".into()),
+        (Some(_), None) => Err(strings),
         (None, Some(path)) => Ok(vec![path.to_string()]),
-        (None, None) => Err("missing `files` or `path`".into()),
+        (None, None) => Err("need `paths`, the frame files in order".into()),
     }
 }
 

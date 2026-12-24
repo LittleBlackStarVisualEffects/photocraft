@@ -289,13 +289,20 @@ fn file_timeline(doc: &Document) -> Option<Timeline> {
 /// no timeline on import (no or unusable settings) is kept as it is. (An existing timeline that
 /// differs from the file's rewrites the resource too, see [`export_resource`].)
 pub(crate) fn deleted(doc: &Document) -> bool {
-    doc.timeline.is_none() && file_timeline(doc).is_some()
+    written(doc).is_none() && file_timeline(doc).is_some()
+}
+
+/// The timeline the file gets: the document's, unless it has video layers. Those are written as
+/// one image each, and a timeline over stills would promise frames the file does not hold, so
+/// the file is written as one whose timeline was deleted.
+fn written(doc: &Document) -> Option<&Timeline> {
+    doc.timeline.as_ref().filter(|_| !photocraft_doc::video::has_video_layers(doc))
 }
 
 /// The resource to write: `None` keeps the preserved one, `Some(Some)` is new resource data. It
 /// is never `Some(None)`: a deleted timeline is written as the resource with `hasMotion` cleared.
 pub(crate) fn export_resource(doc: &Document) -> Option<Option<Vec<u8>>> {
-    let Some(t) = &doc.timeline else {
+    let Some(t) = written(doc) else {
         // Deleted: the preserved resource with `hasMotion` cleared. It is clear already when only
         // the layers' data made the timeline; they lose that data in `strip_layer_timeline`.
         if !deleted(doc) {

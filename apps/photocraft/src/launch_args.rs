@@ -54,6 +54,16 @@ pub(crate) struct LaunchArgs {
     /// Start the localhost JSON-lines control server on this port
     #[arg(long, value_name = "PORT", env = "PHOTOCRAFT_CONTROL_PORT", value_parser = control_port, allow_negative_numbers = true)]
     pub(crate) control: Option<u16>,
+    /// Show the menu of the pipeline integration that starts PhotoCraft, after Window: a JSON file
+    /// {"title", "items": [{"id", "label"} or {"separator": true}]}. Choosing an item runs nothing
+    /// here; the integration reads the choices over the control channel (host.events)
+    #[arg(long, value_name = "FILE", env = "PHOTOCRAFT_HOST_MENU")]
+    pub(crate) host_menu: Option<PathBuf>,
+    /// For a PhotoCraft that a studio or a pipeline installs and updates itself: no check for
+    /// updates at start, and no update is offered (the variable: 0, false, no or off is off;
+    /// empty is unset). Help › Check for Updates is then unavailable
+    #[arg(long, env = "PHOTOCRAFT_NO_UPDATE_CHECK", value_parser = FalseyValueParser::new())]
+    pub(crate) no_update_check: bool,
     #[command(flatten)]
     pub(crate) auth: ControlArgs,
     #[command(flatten)]
@@ -79,6 +89,8 @@ pub(crate) enum PerProcess {
     PresentMode,
     FrameLatency,
     StrokeTrace,
+    /// The menu belongs to the integration that started this process: the running one has its own, or none.
+    HostMenu,
     /// PHOTOCRAFT_GPU_ADAPTER, when startup will act on it (`gpu_startup`). Not a flag.
     GpuAdapterEnv,
 }
@@ -87,8 +99,16 @@ impl PerProcess {
     /// The flags, in the order a log line lists them. A flag's variable asks for the same thing, so
     /// it counts too (#7242); the variables that aren't a flag's fallback are counted by
     /// `single_instance::env_launch_options`.
-    pub(crate) const FLAGS: [PerProcess; 7] =
-        [Self::AutomationReadRoot, Self::AutomationWriteRoot, Self::SafeGpu, Self::InWindowMenus, Self::PresentMode, Self::FrameLatency, Self::StrokeTrace];
+    pub(crate) const FLAGS: [PerProcess; 8] = [
+        Self::AutomationReadRoot,
+        Self::AutomationWriteRoot,
+        Self::SafeGpu,
+        Self::InWindowMenus,
+        Self::PresentMode,
+        Self::FrameLatency,
+        Self::StrokeTrace,
+        Self::HostMenu,
+    ];
 
     /// The flag's clap argument id.
     fn id(self) -> Option<&'static str> {
@@ -100,6 +120,7 @@ impl PerProcess {
             Self::PresentMode => "present_mode",
             Self::FrameLatency => "frame_latency",
             Self::StrokeTrace => "stroke_trace",
+            Self::HostMenu => "host_menu",
             Self::GpuAdapterEnv => return None,
         })
     }
@@ -115,6 +136,7 @@ impl fmt::Display for PerProcess {
             Self::PresentMode => "--present-mode",
             Self::FrameLatency => "--frame-latency",
             Self::StrokeTrace => "--stroke-trace",
+            Self::HostMenu => "--host-menu",
             Self::GpuAdapterEnv => "PHOTOCRAFT_GPU_ADAPTER",
         })
     }
@@ -277,6 +299,7 @@ mod tests {
             "--present-mode",
             "--frame-latency",
             "--stroke-trace",
+            "--host-menu",
         ] {
             let err = usage_error(&[flag]);
             assert!(err.contains(&format!("a value is required for '{flag} <")), "{flag}: {err}");
@@ -318,6 +341,9 @@ mod tests {
             "Mailbox",
             "--frame-latency",
             "1",
+            "--host-menu",
+            "menu.json",
+            "--no-update-check",
             "photo.psd",
         ])
         .unwrap();
@@ -326,10 +352,11 @@ mod tests {
         assert_eq!(parsed.auth.control_token_file, None);
         assert_eq!(parsed.automation.automation_read_root, vec![std::path::PathBuf::from("/r")]);
         assert_eq!(parsed.automation.automation_write_root.as_deref(), Some(std::path::Path::new("/w")));
-        assert!(parsed.safe_gpu && parsed.in_window_menus && parsed.new_instance);
+        assert!(parsed.safe_gpu && parsed.in_window_menus && parsed.new_instance && parsed.no_update_check);
         assert_eq!(parsed.present_mode, Some(PresentMode::AutoNoVsync));
         assert_eq!(parsed.frame_latency, Some(1));
         assert_eq!(parsed.stroke_trace.as_deref(), Some("stderr"));
+        assert_eq!(parsed.host_menu.as_deref(), Some(std::path::Path::new("menu.json")));
         // In a fixed order: `single_instance` only lists them in a log line.
         assert_eq!(parsed.launch_options, PerProcess::FLAGS);
         assert_eq!(parsed.file_names(), FileNames { openable: vec!["photo.psd".to_string()], unreadable: vec![] });
@@ -337,6 +364,46 @@ mod tests {
         let parsed = parse_args(&["--control-token-file", "/tmp/token", "--new-instance"]).unwrap();
         assert_eq!(parsed.auth.control_token_file.as_deref(), Some(std::path::Path::new("/tmp/token")));
         assert!(parsed.launch_options.is_empty() && !parsed.in_window_menus, "{:?}", parsed.launch_options);
+        assert!(!parsed.no_update_check, "update checks stay on unless a launch turns them off");
+        // It says nothing about where files open, so such a launch still hands them to the PhotoCraft already running.
+        let parsed = parse_args(&["--no-update-check", "photo.psd"]).unwrap();
+        assert!(parsed.no_update_check && parsed.launch_options.is_empty(), "{:?}", parsed.launch_options);
+    }
+
+    /// The integration that starts PhotoCraft names its menu in the variable (a build without the menu ignores a
+    /// variable but refuses a flag it does not know): the variable alone gives the file and keeps the launch its own
+    /// process, so the menu is not lost to a PhotoCraft already running; the flag wins; a blank variable is unset.
+    #[test]
+    fn the_host_menu_variable_stands_in_for_its_flag() {
+        const CHILD: &str = "PHOTOCRAFT_TEST_HOST_MENU_CHILD";
+        if let Ok(case) = std::env::var(CHILD) {
+            let (args, file): (&[&str], _) = match case.as_str() {
+                "variable" => (&[], Some("variable.json")),
+                "flag" => (&["--host-menu", "flag.json"], Some("flag.json")),
+                _ => (&[], None),
+            };
+            let parsed = parse(command(), args.iter().map(OsString::from)).unwrap();
+            assert_eq!(parsed.host_menu.as_deref(), file.map(std::path::Path::new), "{case}");
+            assert_eq!(parsed.launch_options.contains(&PerProcess::HostMenu), file.is_some(), "{case}: {:?}", parsed.launch_options);
+            return;
+        }
+        let _spawns = crate::CHILD_SPAWNS.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (case, variable) in [("variable", "variable.json"), ("flag", "variable.json"), ("blank", " ")] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "launch_args::tests::the_host_menu_variable_stands_in_for_its_flag", "--nocapture"])
+                .env(CHILD, case)
+                .env("PHOTOCRAFT_HOST_MENU", variable)
+                .env_remove("PHOTOCRAFT_CONTROL_PORT")
+                .env_remove("PHOTOCRAFT_CONTROL_TOKEN")
+                .env_remove("PHOTOCRAFT_CONTROL_TOKEN_FILE")
+                .env_remove("PHOTOCRAFT_AUTOMATION_READ_ROOT")
+                .env_remove("PHOTOCRAFT_AUTOMATION_WRITE_ROOT")
+                .env_remove("PHOTOCRAFT_IN_WINDOW_MENUS")
+                .env_remove("PHOTOCRAFT_NO_UPDATE_CHECK")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{case}: {}", String::from_utf8_lossy(&output.stdout));
+        }
     }
 
     #[test]
