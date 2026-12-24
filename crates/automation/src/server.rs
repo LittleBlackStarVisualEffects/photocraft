@@ -260,6 +260,12 @@ pub struct SaveParams {
     /// Preferences › File Handling decides).
     #[serde(default, rename = "maximizeCompatibility")]
     pub maximize_compatibility: Option<bool>,
+    /// PSD/PSB of a document with video layers, or a timeline that counts frames from another
+    /// number than 0: write a copy that holds each video layer's current frame. The open app
+    /// refuses that save without it; headless mode writes the copy either way and says what it
+    /// lacks in `warnings`.
+    #[serde(default, rename = "allowFlatten")]
+    pub allow_flatten: bool,
     #[serde(default)]
     pub index: Option<usize>,
 }
@@ -1456,6 +1462,9 @@ impl PhotocraftMcp {
             apply_tiff_layers_choice(&mut params, p.tiff_layers, tiff_path);
             if let Some(maximize) = p.maximize_compatibility {
                 params["maximizeCompatibility"] = json!(maximize);
+            }
+            if p.allow_flatten {
+                params["allowFlatten"] = json!(true);
             }
             return to_result(b.call("app.save", params).await);
         }

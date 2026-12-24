@@ -40,6 +40,7 @@ mod caps_lock;
 mod crash_guard;
 mod cursor;
 mod gpu_startup;
+mod host_menu;
 mod launch_args;
 mod launch_profile;
 #[cfg(target_os = "macos")]
@@ -615,10 +616,14 @@ fn main() -> eframe::Result {
         frame_latency,
         stroke_trace,
         control: control_port,
+        host_menu: host_menu_file,
+        no_update_check,
         auth,
         automation,
         mut launch_options,
     } = launch;
+    // The launching integration's menu file, read now and never again: its folder may be gone while the app runs.
+    let host_menu = host_menu_file.as_deref().map(host_menu::load);
 
     // Imported ICC profiles (Edit › Color Settings › Load…, `edit.importProfile`) live next to
     // the other settings and stay available as working spaces, proofs and printer profiles.
@@ -954,6 +959,14 @@ fn main() -> eframe::Result {
                 app.services.agent_tools = Some(services::agent_tools());
             }
 
+            // Before the first pass, which is where the check at start would begin.
+            if no_update_check {
+                photocraft_ui_egui::updates_ui::turn_off(&mut app);
+            }
+            // Before the macOS menu bar is installed, so its first layout has the menu.
+            if let Some(loaded) = host_menu {
+                host_menu::install(&mut app, loaded);
+            }
             #[cfg(target_os = "macos")]
             {
                 app.services.os_events = Some(apple_events.connect(&cc.egui_ctx));

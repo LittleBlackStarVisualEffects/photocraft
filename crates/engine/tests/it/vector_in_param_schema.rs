@@ -17,9 +17,6 @@ const UNPARSED: &[&str] = &[
     "image.trap",
     "image.variables.dataSets",
     "image.variables.define",
-    "timeline.create",
-    "timeline.setFrame",
-    "timeline.setProps",
 ];
 
 #[test]

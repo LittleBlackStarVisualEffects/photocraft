@@ -1137,6 +1137,10 @@ pub struct Performance {
     pub gpu_memory_mb: u32,
     /// Memory budget of the layer-effect cache, in MB.
     pub effect_cache_mb: u32,
+    /// Footage Memory Limit: the most decoded footage one video layer import may keep, in MB;
+    /// 0 is automatic (Memory Usage's share of the machine's memory). `PHOTOCRAFT_FOOTAGE_BUDGET_MB`
+    /// overrides it for one launch.
+    pub footage_memory_limit_mb: u32,
     pub legacy_compositing: bool,
     /// Cache the stack above a repeatedly edited layer in the GPU compositor.
     pub foreground_composite_caching: bool,
@@ -1223,6 +1227,7 @@ impl Default for Performance {
             linux_display_server: LinuxDisplayServer::Auto,
             gpu_memory_mb: 0,
             effect_cache_mb: 768,
+            footage_memory_limit_mb: 0,
             legacy_compositing: false,
             foreground_composite_caching: true,
         }

@@ -352,6 +352,13 @@ fn add_format_warnings(doc: &Document, opts: &PsdExportOptions, fmt: PixelFormat
     if fmt.mode != doc.mode && !has_duotone {
         warnings.push(format!("{:?} document written as {:?}", doc.mode, fmt.mode));
     }
+    // The layer records hold one image each: the frame a video layer shows now. A timeline over
+    // stills would promise frames the file does not have, so it is left out with them.
+    if photocraft_doc::video::has_video_layers(doc) {
+        warnings.push("PSD keeps one image per layer: each video layer is saved as its current frame and the timeline is left out, so the file reopens as stills; save as .pcraft to keep every frame".into());
+    } else if let Some(number) = photocraft_doc::video::timeline_numbering(doc) {
+        warnings.push(format!("PSD does not keep the timeline's frame numbering (it counts from {number} here and from 0 in the file); save as .pcraft to keep it"));
+    }
 }
 
 struct MergedExport<'a> {

@@ -972,6 +972,12 @@ pub fn run_stepped<T: Send + 'static>(
 }
 
 /// A job for [`run`] and [`run_stepped`] to start, without its worker.
+/// Whether the job of `command` only reads the document it started from and puts nothing back
+/// into it: the window's save job.
+fn only_reads(command: &str) -> bool {
+    command == "file.save"
+}
+
 fn new_job<T: Send + 'static>(
     s: &mut Session,
     label: &str,
@@ -1886,6 +1892,27 @@ impl Session {
     /// Whether a running job locks document `doc` ([`Self::job_on`] without building its info).
     pub(crate) fn job_locks(&self, doc: DocId) -> bool {
         self.jobs.running.iter().any(|r| r.doc == Some(doc))
+    }
+
+    /// Why the playhead of document `doc` should stay where it is: a running job works on the frame
+    /// it shows, and its result is thrown away once the document is another one (None = nothing
+    /// holds it). A save only reads what it started from, so the playhead moves under it
+    /// ([`Self::playhead_moved`]).
+    pub fn playhead_held(&self, doc: DocId) -> Option<String> {
+        let job = self.jobs.running.iter().find(|r| r.doc == Some(doc) && !only_reads(&r.command))?;
+        Some(format!("“{}” is still running on this document", job.label))
+    }
+
+    /// The playhead of document `doc` moved, which made the document held as `before` the one it
+    /// is now: a save that started from `before` finishes as a save of this document.
+    pub(crate) fn playhead_moved(&mut self, doc: DocId, before: &Arc<Document>) {
+        let Some(now) = self.documents().iter().find(|st| st.doc.id == doc).map(|st| Arc::downgrade(&st.doc)) else { return };
+        let before = Arc::downgrade(before);
+        for job in self.jobs.running.iter_mut().filter(|r| r.doc == Some(doc) && only_reads(&r.command)) {
+            if job.snapshot.as_ref().is_some_and(|held| Weak::ptr_eq(held, &before)) {
+                job.snapshot = Some(now.clone());
+            }
+        }
     }
 
     /// The running job that locks the active document, if any.

@@ -21,6 +21,14 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
 /// One layer's row: what an agent needs to pick a layer to work on.
 fn row(l: &Layer, selected: &[LayerId], active: Option<LayerId>) -> Value {
     let bounds = crate::layer_multi_cmds::layer_bounds(l).map(|r| [r.x0, r.y0, r.width() as i32, r.height() as i32]);
+    // A video layer's footage: enough to tell it from a pixel layer and find its files.
+    let video = l.video.as_ref().map(|v| {
+        let source = match &v.source {
+            photocraft_doc::VideoSource::Blank => None,
+            photocraft_doc::VideoSource::File { path } => Some(path),
+        };
+        json!({"fps": v.fps, "frames": v.frames.len(), "showAltered": v.show_altered, "source": source})
+    });
     json!({
         "id": l.id.0,
         "name": l.name,
@@ -29,6 +37,7 @@ fn row(l: &Layer, selected: &[LayerId], active: Option<LayerId>) -> Value {
         "bounds": bounds,
         "selected": selected.contains(&l.id),
         "active": active == Some(l.id),
+        "video": video,
     })
 }
 
@@ -96,7 +105,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "List Layers",
         menu: &[],
         shortcut: None,
-        params: r##"{"document":index?,"flat":bool=false} → {"layers":[{"id","name","kind","visible","bounds":[x,y,w,h]|null,"selected","active","children"?}],"activeLayer":id?} (top-down; groups list their "children", or with "flat" every layer is one row with its "depth" and "parent" group id)"##,
+        params: r##"{"document":index?,"flat":bool=false} → {"layers":[{"id","name","kind","visible","bounds":[x,y,w,h]|null,"selected","active","video":{"fps","frames","showAltered","source":file|null}|null,"children"?}],"activeLayer":id?} (top-down; groups list their "children", or with "flat" every layer is one row with its "depth" and "parent" group id)"##,
         enabled: has_doc,
         run,
         journal: false,

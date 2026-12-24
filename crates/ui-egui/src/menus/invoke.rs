@@ -86,6 +86,10 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
             message: tl!("This command is unavailable while a Perspective Crop is pending.").into(),
         });
     }
+    // A row of the launching integration's menu runs nothing here: its click is queued for `host.events`.
+    if let Some(queued) = super::host_menu::click(app, id) {
+        return queued;
+    }
     // The regions that ran before it in this pass show its change in the next one. A view command changes only what
     // the view's regions hold in their versions.
     if !crate::panels::region_versions::changes_only_the_view(app, id) {
@@ -378,6 +382,9 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
         return Some(crate::symmetry_ui::begin(app).map(|_| Value::Null));
     }
     if let Some(r) = crate::tool_reset::invoke(app, id, params) {
+        return Some(r);
+    }
+    if let Some(r) = crate::timeline_ui::command(app, id) {
         return Some(r);
     }
     // A filter on a type layer asks to rasterize it first (#4303).

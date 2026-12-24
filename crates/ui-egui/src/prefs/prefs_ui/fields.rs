@@ -309,7 +309,7 @@ pub(super) const RESET_WARNING_DIALOGS_ROW: &str = "general.resetWarningDialogs"
 pub(super) const OPTIMIZE_CACHE: &str = "performance.optimizeCache";
 /// Preferences › Performance: the hover tip of each row the window draws from its rule (#25968). The rows PhotoCraft
 /// draws itself carry theirs in `custom_rows.rs`.
-const PERFORMANCE_HELP: [(&str, &str); 6] = [
+const PERFORMANCE_HELP: [(&str, &str); 7] = [
     ("cacheTileSize", "The size of the tiles the GPU canvas draws the image in: larger tiles suit large images, smaller ones small images with many layers."),
     (
         "lowResolutionPreviews",
@@ -321,6 +321,10 @@ const PERFORMANCE_HELP: [(&str, &str); 6] = [
     ),
     ("gpuMemoryMb", "How much graphics memory the canvas may keep for layers and effects, in MB; 0 picks an amount for you. Applies at once."),
     ("effectCacheMb", "How much memory layer effects may keep so they redraw faster, in MB. Applies at once."),
+    (
+        "footageMemoryLimitMb",
+        "The most memory the frames of one video layer import may take, in MB; 0 picks a share of this computer's memory. Applies to the next import.",
+    ),
     ("linuxDisplayServer", "Which display server the window opens on: X11 runs it through XWayland on a Wayland session. Applies at next launch."),
 ];
 pub(super) const EXPORT_LOCATION: &str = "export.quickExportLocation";
@@ -1044,6 +1048,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "lowLatencyDrawing" => "Low-Latency Drawing (vsync off, applies at next launch)",
         "sizeLimitMb" => "Scratch Size Limit (MB, 0 = No Limit)",
         "gpuMemoryMb" => "GPU Memory (MB, 0 = Automatic)",
+        "footageMemoryLimitMb" => "Footage Memory Limit (MB, 0 = Automatic)",
         // The Graphics block draws its own heading, the backend and the adapter; the label is what the search reads.
         "gpuBackend" => "Graphics: GPU Backend and GPU Adapter",
         "openInCameraRaw" => "Open in RAW Develop",

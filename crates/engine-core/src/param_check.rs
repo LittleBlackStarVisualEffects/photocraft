@@ -29,7 +29,6 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "layer.layerStyle.innerShadow",
     "layer.layerStyle.stroke",
     "layer.new.artboard",
-    "layer.videoLayers.newVideoLayerFromFile",
     "path.stroke",
     "path.transform",
     "plugin.run",

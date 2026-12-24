@@ -824,6 +824,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     if app.ui.flyout.as_ref().is_some_and(|panel| !app.ui.docking.layout().opens_in_flyout(panel)) {
         app.ui.flyout = None;
     }
+    // The Timeline panel runs playback: out of the workspace by whatever way (another workspace, Reset), it stops.
+    if app.ui.timeline.playing() && !crate::timeline_ui::open(app) {
+        crate::timeline_ui::stop(app);
+    }
     let flyout = app.ui.flyout.clone();
     app.dock_model.flyout_requested = false;
     let specs = dock_specs(app);

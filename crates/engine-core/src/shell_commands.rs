@@ -30,6 +30,8 @@ pub const SHELL_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("window.optionsBar.float", "Float Options Bar", &[], None),
     ("window.optionsBar.dock", "Dock Options Bar", &[], None),
     ("ui.dock", "Arrange Panels", &[], None),
+    // The Timeline panel's Play/Pause button, for a key and `ui.menu.invoke`; playback is the window's.
+    ("timeline.playPause", "Play/Pause", &[], None),
     ("file.open", "Open…", &["File"], Some("Cmd+O")),
     ("file.save", "Save", &["File"], Some("Cmd+S")),
     ("file.saveAs", "Save As…", &["File"], Some("Cmd+Shift+S")),

@@ -120,6 +120,51 @@ fn timeline_survives_a_psd_round_trip() {
     assert_eq!(back.timeline, d.timeline);
 }
 
+/// A PSD has no place for the number a timeline counts from: the rest of the timeline is kept,
+/// and the export says what is not.
+#[test]
+fn a_numbered_timeline_is_written_counting_from_0_with_a_warning() {
+    let mut d = doc();
+    let plain = Timeline::new(20, 10.0);
+    d.timeline = Some(Timeline { start_number: 1001, ..plain.clone() });
+    let out = export(&d, "x.psd", &ExportOptions::default()).expect("export");
+    assert!(out.warnings.iter().any(|w| w.contains("numbering") && w.contains("1001")), "{:?}", out.warnings);
+    assert_eq!(import("x.psd", &out.bytes).unwrap().document.timeline, Some(plain.clone()));
+    d.timeline = Some(plain);
+    let out = export(&d, "x.psd", &ExportOptions::default()).expect("export");
+    assert!(!out.warnings.iter().any(|w| w.contains("numbering")), "{:?}", out.warnings);
+}
+
+/// A PSD holds one image for a video layer, so a document with video layers is written as stills
+/// without a timeline, whether the timeline was made here or came with the file; the document's
+/// own timeline stays, and the file gets it back once the video layers are gone.
+#[test]
+fn a_document_with_video_layers_is_written_without_its_timeline() {
+    let video = |d: &mut Document| {
+        let frame = d.layers[0].surface().unwrap().clone();
+        let mut layers = d.layers.to_vec();
+        layers[0].video = Some(photocraft_doc::VideoData::new(vec![frame.clone(), frame], 30.0));
+        d.layers = layers.into();
+    };
+    let mut made = doc();
+    made.timeline = Some(Timeline::new(20, 10.0));
+    video(&mut made);
+    let out = export(&made, "x.psd", &ExportOptions::default()).expect("export");
+    assert!(out.warnings.iter().any(|w| w.contains("stills")), "{:?}", out.warnings);
+    let back = import("x.psd", &out.bytes).unwrap().document;
+    assert_eq!((back.timeline, back.layers.len()), (None, 2));
+
+    let mut opened = import("x.psd", &patch(&to_psd(&doc()), Some(resource(true)), None)).unwrap().document;
+    let kept = opened.timeline.clone();
+    assert!(kept.is_some());
+    video(&mut opened);
+    assert_eq!(import("x.psd", &to_psd(&opened)).unwrap().document.timeline, None);
+    let mut layers = opened.layers.to_vec();
+    layers[0].video = None;
+    opened.layers = layers.into();
+    assert_eq!(import("x.psd", &to_psd(&opened)).unwrap().document.timeline, kept);
+}
+
 #[test]
 fn reference_resource_with_motion_opens_as_a_timeline() {
     let bytes = patch(&to_psd(&doc()), Some(resource(true)), None);

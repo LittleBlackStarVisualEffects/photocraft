@@ -142,6 +142,9 @@ fn video_m(v: &photocraft_doc::VideoData, sink: &mut dyn Sink) -> crate::manifes
         source: v.source.clone(),
         fps: v.fps,
         show_altered: v.show_altered,
+        start: v.start,
+        trim_in: v.trim_in,
+        trim_out: v.trim_out,
     }
 }
 
@@ -419,7 +422,20 @@ impl Loader<'_> {
             return Err(FormatError::corrupt("video original frame count differs from edited frame count"));
         }
         let original_frames = m.original_frames.as_ref().map(|source| source.iter().map(|f| self.surface(f)).collect::<Result<Vec<_>>>()).transpose()?;
-        Ok(photocraft_doc::VideoData { frames, original_frames, source: m.source.clone(), fps: m.fps, show_altered: m.show_altered })
+        // A clip from a file sits where a command could have put it: within a timeline's length
+        // of frame 0, trimmed inside its footage.
+        let reach = photocraft_doc::VideoData::MAX_START;
+        let count = frames.len();
+        Ok(photocraft_doc::VideoData {
+            frames,
+            original_frames,
+            source: m.source.clone(),
+            fps: m.fps,
+            show_altered: m.show_altered,
+            start: m.start.clamp(-reach, reach),
+            trim_in: m.trim_in.min(count),
+            trim_out: m.trim_out.map(|out| out.min(count)),
+        })
     }
 
     fn generative(&mut self, m: &crate::manifest::GenerativeM) -> Result<Arc<photocraft_doc::Generative>> {

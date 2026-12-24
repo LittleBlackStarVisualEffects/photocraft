@@ -1113,3 +1113,13 @@ curves.presets.list
 curves.presets.save
 curves.presets.load
 curves.presets.delete
+timeline.firstFrame
+timeline.lastFrame
+timeline.back10Frames
+timeline.forward10Frames
+timeline.setWorkAreaStart
+timeline.setWorkAreaEnd
+timeline.resetWorkArea
+timeline.toggleLoop
+layer.videoLayers.setClip
+layer.videoLayers.splitAtPlayhead

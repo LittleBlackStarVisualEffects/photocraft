@@ -1,0 +1,72 @@
+Reply deadline per method for the control server, for craft-libs at the revision this workspace pins
+(0352075f0a8acbd2e88290c6036838079dc6b6ea, crate `craft-automation`).
+
+The pinned craft-libs gives every control request 60 seconds for its reply and has no setting an app
+can pass. Decoding or writing a long image sequence takes minutes, and a pipeline client waits for the
+reply, so this gives `app.newVideoLayer`, `app.replaceFootage` and `app.save` an hour.
+docs/control-protocol.md describes the patched behaviour.
+
+This is a stopgap until craft-libs has a per-method deadline: the change belongs there (AGENTS.md
+rule 10), and this file goes away with the `rev` move that brings it.
+
+To build with it, apply it to a copy of the pinned craft-libs and point cargo at that copy's crate:
+
+    git clone https://github.com/storytold/craft-libs && cd craft-libs
+    git checkout 0352075f0a8acbd2e88290c6036838079dc6b6ea
+    patch -p1 < <photocraft>/packaging/patches/craft-libs-reply-deadline.patch
+
+and, in a `.cargo/config.toml` in a folder above the PhotoCraft checkout (not in the repository):
+
+    paths = ["<craft-libs>/crates/automation"]
+
+Without it the workspace builds unchanged against the pin and those three methods keep 60 seconds.
+
+--- a/crates/automation/src/server.rs
++++ b/crates/automation/src/server.rs
+@@ -295,7 +295,8 @@
+                 let id = msg.get("id").cloned().unwrap_or(Value::Null);
+                 let method = msg.get("method").and_then(Value::as_str).unwrap_or("").to_string();
+                 let params = msg.get("params").cloned().unwrap_or(json!({}));
+-                let deadline = motion::now() + REPLY_DEADLINE;
++                let wait = reply_deadline(&method);
++                let deadline = motion::now() + wait;
+                 let (mut req, rrx) = ControlRequest::new(method, params);
+                 req.deadline = Some(deadline);
+                 let dispatch = req.dispatch.clone();
+@@ -304,12 +305,12 @@
+                 }
+                 host.repaint_in(ViewportId::ROOT, -1.0);
+                 // No frame picked it up in time: the window is not drawn, so withdraw it rather than wait or run late.
+-                let mut r = rrx.recv_timeout(limits.pickup_deadline.min(REPLY_DEADLINE)).unwrap_or_else(|_| {
++                let mut r = rrx.recv_timeout(limits.pickup_deadline.min(wait)).unwrap_or_else(|_| {
+                     if dispatch.withdraw() {
+                         json!({"ok": false, "error": undrawn_error()})
+                     } else {
+                         rrx.recv_timeout(deadline.saturating_duration_since(motion::now()))
+-                            .unwrap_or_else(|_| json!({"ok": false, "error": dispatch.give_up()}))
++                            .unwrap_or_else(|_| json!({"ok": false, "error": gave_up(&dispatch, wait)}))
+                     }
+                 });
+                 if let Some(o) = r.as_object_mut() {
+@@ -326,6 +327,21 @@
+     close_after_reply(&out, &motion::now);
+ }
+ 
++/// STUDIO PATCH (not in storytold/craft-libs at this revision): how long the reply to a method that reads or
++/// writes whole image sequences may take. Decoding a long plate takes minutes, and a pipeline client waits for
++/// the reply instead of polling, so these methods get [`LONG_REPLY_DEADLINE`] instead of [`REPLY_DEADLINE`].
++const LONG_REPLY_DEADLINE: Duration = Duration::from_secs(3600);
++const LONG_METHODS: [&str; 3] = ["app.newVideoLayer", "app.replaceFootage", "app.save"];
++
++fn reply_deadline(method: &str) -> Duration {
++    if LONG_METHODS.contains(&method) { LONG_REPLY_DEADLINE } else { REPLY_DEADLINE }
++}
++
++/// [`crate::control::Dispatch::give_up`], naming the deadline this request had.
++fn gave_up(dispatch: &crate::control::Dispatch, wait: Duration) -> String {
++    dispatch.give_up().replace(&format!("{}s", REPLY_DEADLINE.as_secs()), &format!("{}s", wait.as_secs()))
++}
++
+ /// How long a closing connection's leftover input is read and dropped ([`close_after_reply`]).
+ const CLOSE_LINGER: Duration = Duration::from_millis(250);
+ 

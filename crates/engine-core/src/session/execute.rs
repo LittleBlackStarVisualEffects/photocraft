@@ -111,6 +111,10 @@ impl Session {
         if let Some(why) = hidden_target::refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
         }
+        // Nor on a video layer that shows no frame to keep the paint.
+        if let Some(why) = crate::video_cmds::no_frame_refusal(self, id, params) {
+            return Err(EngineError::Other(why.into()));
+        }
         // An empty Black & White target stays enabled, but must refuse before dispatch drops a
         // floating selection: dropping it would move the selection and add a History step.
         // Shadows/Highlights likewise (#26564).
